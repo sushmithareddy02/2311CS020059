@@ -414,3 +414,126 @@ Background workers process bulk notifications without slowing down the API.
 | Redis Cache | Faster data access |
 | Socket.IO | Real-time notifications |
 | Background Queue | Handle bulk requests efficiently |
+# Stage 5
+
+## Problems in Current Implementation
+
+The current pseudocode processes each student one by one.
+
+```text
+for each student
+    send_email()
+    save_to_db()
+    push_to_app()
+```
+
+This approach has a few issues:
+
+- If `send_email()` fails, the remaining students will not receive notifications.
+- The API waits until all 50,000 students are processed.
+- Database operations and email sending are tightly coupled.
+- A failure in one step can stop the entire process.
+
+---
+
+## What if 200 Emails Fail?
+
+The notifications already saved in the database should not be removed.
+
+Only the failed email requests should be retried.
+
+A retry queue can be used to resend emails until they are delivered successfully.
+
+---
+
+## Should DB Save and Email Happen Together?
+
+**No.**
+
+Saving the notification and sending the email should be handled separately.
+
+- First save the notification in PostgreSQL.
+- Push the notification to the app using Socket.IO.
+- Add the email request to a background queue.
+
+This makes the API faster and avoids losing notifications if the email service is unavailable.
+
+---
+
+## Improved Flow
+
+```
+HR
+ |
+POST /notifications/broadcast
+ |
+Save Notification (PostgreSQL)
+ |
+Push to App (Socket.IO)
+ |
+Add Email Job (Queue)
+ |
+Worker
+ |
+Send Email
+```
+
+---
+
+## Revised Pseudocode
+
+```javascript
+function notifyAll(studentIds, message) {
+
+    // Save notification once
+    const notificationId = saveNotification(message);
+
+    for (const studentId of studentIds) {
+
+        // Store notification for user
+        assignNotification(notificationId, studentId);
+
+        // Send in-app notification
+        pushToApp(studentId, message);
+
+        // Queue email
+        emailQueue.add({
+            studentId,
+            message
+        });
+    }
+
+    return {
+        status: "Success"
+    };
+}
+```
+
+---
+
+## Email Worker
+
+```javascript
+emailQueue.process(async(job) => {
+
+    try{
+        await sendEmail(job.studentId, job.message);
+    }
+    catch(error){
+        emailQueue.retry(job);
+    }
+
+});
+```
+
+---
+
+## Benefits
+
+| Feature | Benefit |
+|---------|---------|
+| Queue | Faster API response |
+| Retry Mechanism | Failed emails are resent |
+| PostgreSQL | Notifications are safely stored |
+| Socket.IO | Instant in-app notification |
+| Separate Email Service | Email failure does not affect notifications |
